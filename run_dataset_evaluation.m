@@ -1,6 +1,7 @@
 clear;
 close all;
 clc;
+%profile on
 
 %% ===== DATASET FILES =====
 dataDir = '/Users/one/Study/HRTF modeling /Matlab and datasets/HUTUBS/HRIRs';
@@ -40,6 +41,55 @@ fs = sofa.Data.SamplingRate;
 
 f = (0:Nhalf-1) * (fs/Nfft);
 
+%% ===== Frequency correlation across all subjects =====
+
+kStep = 50;                     
+kBins = 1:kStep:Nhalf;
+
+nSubjects = size(HL,1);
+nPairs = numel(kBins) - 1;
+
+corr_L = zeros(nSubjects,nPairs);
+corr_R = zeros(nSubjects,nPairs);
+
+for s = 1:nSubjects
+
+    % Spatial magnitude maps: directions x frequencies
+    M_L = 20*log10(abs(squeeze(HL(s,:,kBins))) + 1e-8);
+    M_R = 20*log10(abs(squeeze(HR(s,:,kBins))) + 1e-8);
+
+    for j = 1:nPairs
+
+        corr_L(s,j) = corr(M_L(:,j), M_L(:,j+1));
+        corr_R(s,j) = corr(M_R(:,j), M_R(:,j+1));
+
+    end
+
+end
+
+% Aggregate across all subjects and both ears
+corrAll = [corr_L; corr_R];
+
+meanCorr = mean(corrAll,1,'omitnan');
+p10Corr = prctile(corrAll,10,1);
+
+% Plot
+figure;
+
+plot(f(kBins(2:end)),meanCorr,'LineWidth',1.5);
+hold on;
+
+plot(f(kBins(2:end)),p10Corr,'--','LineWidth',1.2);
+
+xlabel('Frequency [Hz]');
+ylabel('Spatial correlation');
+
+legend('Mean correlation','10th percentile','Location','best');
+
+title(sprintf('HUTUBS frequency correlation | Step = %d bins (%.1f Hz)', ...
+    kStep, kStep * fs / Nfft));
+
+grid on;
 
 %% ===== SH =====
 
@@ -69,30 +119,29 @@ end
 
 
 %% ===== SH → spatial maps on Fibonacci sphere =====
-
 fib_s_size = 1000;
 
 [dirs, az, el] = fibonacci_sphere(fib_s_size);
+
 Y_grid = real_sh_matrix(L, az, el);
 
-% Representative frequencies [Hz]
-freqTarget = logspace(log10(1000), log10(16000), 3);
+% ===== Uniform frequency grid =====
 
-% Find nearest FFT bins
-freqBins = zeros(size(freqTarget));
+kStep = 800;  %  every 5 FFT bins = 53.8 Hz
 
-for j = 1:length(freqTarget)
-    [~, freqBins(j)] = min(abs(f - freqTarget(j)));
-end
+freqBins = unique([2:kStep:Nhalf, Nhalf]);
 
-% Remove duplicate bins
-freqBins = unique(freqBins);
+% freqBins = unique([ ...
+%     2:5:102, ...         % ~10.8–1087 Hz, step ~53.8 Hz
+%     102:100:Nhalf, ...  % Above ~1 kHz, step ~1077 Hz
+%     Nhalf ...
+% ]);
 
 % Actual frequencies corresponding to selected FFT bins
 freqSelected = f(freqBins);
 
 nSubjects = size(CoeffLeft, 1);
-nFreqSelected = length(freqBins);
+nFreqSelected = numel(freqBins);
 
 %% ===== Loop through subjects and selected frequencies =====
 
@@ -157,18 +206,25 @@ scale_L = zeros(nSubjects, nFreqSelected);
 scale_R = zeros(nSubjects, nFreqSelected);
 
 % ====== NN =======
-Kmax = max(K_list);
+% Kmax = max(K_list);
+% 
+% % Each row:
+% % Subject, Ear, Frequency, Scale, K,
+% % then Kmax * [pi, mu_x, mu_y, mu_z, kappa]
+% 
+% nNNRows = nSubjects * nFreqSelected * 2;
+% nNNCols = 5 + 5*Kmax;
+% 
+% nnData = zeros(nNNRows, nNNCols);
+% nnRow = 0;
 
-% Each row:
-% Subject, Ear, Frequency, Scale, K,
-% then Kmax * [pi, mu_x, mu_y, mu_z, kappa]
+% ===== Statistics for ALL tested K =====
 
-nNNRows = nSubjects * nFreqSelected * 2;
-nNNCols = 5 + 5*Kmax;
+nK = numel(K_list);
+nAllRows = nSubjects * nFreqSelected * 2 * nK;
 
-nnData = zeros(nNNRows, nNNCols);
-nnRow = 0;
-
+allKData = zeros(nAllRows, 10);
+allKRow = 0;
 
 for i = 1:nSubjects
 
@@ -197,6 +253,41 @@ for i = 1:nSubjects
         result_L = selectVMF_K(dirs, M_L, K_list, params);
         result_R = selectVMF_K(dirs, M_R, K_list, params);
 
+        % ===== Store statistics for every K =====
+
+        results = {result_L, result_R};
+        magnitudes = {M_L, M_R};
+        
+        for e = 1:2
+        
+            r = results{e};
+            MdB = 20*log10(magnitudes{e} + 1e-8);
+        
+            correlations = zeros(nK,1);
+        
+            for q = 1:nK
+                MrecDB = 20*log10(r.Mrec{q} + 1e-8);
+                correlations(q) = corr(MdB, MrecDB);
+            end
+        
+            rows = allKRow + (1:nK);
+        
+            allKData(rows,:) = [ ...
+                repmat(subjectID,nK,1), ...
+                repmat(e-1,nK,1), ...
+                repmat(freqHz,nK,1), ...
+                r.K_list(:), ...
+                r.rmseDB(:), ...
+                r.relError(:), ...
+                correlations, ...
+                r.jsDiv(:), ...
+                r.bicScore(:), ...
+                r.mmlScore(:) ];
+        
+            allKRow = allKRow + nK;
+        
+        end
+
         % Best models
         model_L = result_L.modelBest;
         model_R = result_R.modelBest;
@@ -207,41 +298,41 @@ for i = 1:nSubjects
 
         % ===== NN dataset =====
         
-        for e = 1:2
-        
-            if e == 1
-                model = model_L;
-                scale = result_L.scale;
-                earID = 0;      % left
-            else
-                model = model_R;
-                scale = result_R.scale;
-                earID = 1;      % right
-            end
-        
-            nnRow = nnRow + 1;
-        
-            % Metadata / global parameters
-            nnData(nnRow,1) = subjectID;
-            nnData(nnRow,2) = earID;
-            nnData(nnRow,3) = freqHz;
-            nnData(nnRow,4) = scale;
-            nnData(nnRow,5) = numel(model.pi);
-        
-            % vMF components
-            for c = 1:numel(model.pi)
-        
-                base = 5 + (c-1)*5;
-        
-                nnData(nnRow,base+1) = model.pi(c);
-                nnData(nnRow,base+2) = model.mu(c,1);
-                nnData(nnRow,base+3) = model.mu(c,2);
-                nnData(nnRow,base+4) = model.mu(c,3);
-                nnData(nnRow,base+5) = model.kappa(c);
-        
-            end
-        
-        end
+%         for e = 1:2
+%         
+%             if e == 1
+%                 model = model_L;
+%                 scale = result_L.scale;
+%                 earID = 0;      % left
+%             else
+%                 model = model_R;
+%                 scale = result_R.scale;
+%                 earID = 1;      % right
+%             end
+%         
+%             nnRow = nnRow + 1;
+%         
+%             % Metadata / global parameters
+%             nnData(nnRow,1) = subjectID;
+%             nnData(nnRow,2) = earID;
+%             nnData(nnRow,3) = freqHz;
+%             nnData(nnRow,4) = scale;
+%             nnData(nnRow,5) = numel(model.pi);
+%         
+%             % vMF components
+%             for c = 1:numel(model.pi)
+%         
+%                 base = 5 + (c-1)*5;
+%         
+%                 nnData(nnRow,base+1) = model.pi(c);
+%                 nnData(nnRow,base+2) = model.mu(c,1);
+%                 nnData(nnRow,base+3) = model.mu(c,2);
+%                 nnData(nnRow,base+4) = model.mu(c,3);
+%                 nnData(nnRow,base+5) = model.kappa(c);
+%         
+%             end
+%         
+%         end
         
         % Store models
         models_L{i,j} = model_L;
@@ -301,77 +392,77 @@ for i = 1:nSubjects
 
         % ===== Save figures =====
 
-        ears = {'L','R'};
-        M_orig = {M_L, M_R};
-        M_rec  = {Mrec_L, Mrec_R};
-        results = {result_L, result_R};
-        
-        for e = 1:2
-        
-            M     = M_orig{e};
-            Mrec  = M_rec{e};
-            result = results{e};
-            ear   = ears{e};
-        
-            errorDB = 20*log10(Mrec + 1e-8) - ...
-                      20*log10(M + 1e-8);
-        
-            fig = figure('Visible','off', ...
-                 'Position',[100 100 1500 520]);
-
-            set(fig, 'CreateFcn', 'set(gcbo,''Visible'',''on'')');
-
-            t = tiledlayout(fig, 1, 3, ...
-                'TileSpacing','compact', ...
-                'Padding','loose');
-        
-        
-            % Original
-            nexttile;
-            trisurf(tri, dirs(:,1), dirs(:,2), dirs(:,3), ...
-                M, 'EdgeColor','none');
-            shading interp;
-            axis equal off;
-            view(3);
-            colorbar;
-            title('Original');
-        
-            % Reconstruction
-            nexttile;
-            trisurf(tri, dirs(:,1), dirs(:,2), dirs(:,3), ...
-                Mrec, 'EdgeColor','none');
-            shading interp;
-            axis equal off;
-            view(3);
-            colorbar;
-            title(sprintf('vMF reconstruction, K=%d', result.Kbest));
-        
-            % Error
-            nexttile;
-            trisurf(tri, dirs(:,1), dirs(:,2), dirs(:,3), ...
-                errorDB, 'EdgeColor','none');
-            shading interp;
-            axis equal off;
-            view(3);
-            colorbar;
-            title('Error [dB]');
-        
-
-            sgtitle(t, sprintf('Subject %d | %s ear | %.0f Hz', subjectID, ear, freqHz), 'FontWeight','bold');
-        
-            fileName = sprintf('S%03d_%s_%05dHz', ...
-                subjectID, ear, round(freqHz));
-
-        
-            savefig(fig, fullfile(figDir, [fileName '.fig']));
-
-            exportgraphics(fig, ...
-                fullfile(figDir, [fileName '.png']), ...
-                'Resolution',150);
-
-            close(fig);
-        
-        end
+%         ears = {'L','R'};
+%         M_orig = {M_L, M_R};
+%         M_rec  = {Mrec_L, Mrec_R};
+%         results = {result_L, result_R};
+%         
+%         for e = 1:2
+%         
+%             M     = M_orig{e};
+%             Mrec  = M_rec{e};
+%             result = results{e};
+%             ear   = ears{e};
+%         
+%             errorDB = 20*log10(Mrec + 1e-8) - ...
+%                       20*log10(M + 1e-8);
+%         
+%             fig = figure('Visible','off', ...
+%                  'Position',[100 100 1500 520]);
+% 
+%             set(fig, 'CreateFcn', 'set(gcbo,''Visible'',''on'')');
+% 
+%             t = tiledlayout(fig, 1, 3, ...
+%                 'TileSpacing','compact', ...
+%                 'Padding','loose');
+%         
+%         
+%             % Original
+%             nexttile;
+%             trisurf(tri, dirs(:,1), dirs(:,2), dirs(:,3), ...
+%                 M, 'EdgeColor','none');
+%             shading interp;
+%             axis equal off;
+%             view(3);
+%             colorbar;
+%             title('Original');
+%         
+%             % Reconstruction
+%             nexttile;
+%             trisurf(tri, dirs(:,1), dirs(:,2), dirs(:,3), ...
+%                 Mrec, 'EdgeColor','none');
+%             shading interp;
+%             axis equal off;
+%             view(3);
+%             colorbar;
+%             title(sprintf('vMF reconstruction, K=%d', result.Kbest));
+%         
+%             % Error
+%             nexttile;
+%             trisurf(tri, dirs(:,1), dirs(:,2), dirs(:,3), ...
+%                 errorDB, 'EdgeColor','none');
+%             shading interp;
+%             axis equal off;
+%             view(3);
+%             colorbar;
+%             title('Error [dB]');
+%         
+% 
+%             sgtitle(t, sprintf('Subject %d | %s ear | %.0f Hz', subjectID, ear, freqHz), 'FontWeight','bold');
+%         
+%             fileName = sprintf('S%03d_%s_%05dHz', ...
+%                 subjectID, ear, round(freqHz));
+% 
+%         
+%             savefig(fig, fullfile(figDir, [fileName '.fig']));
+% 
+%             exportgraphics(fig, ...
+%                 fullfile(figDir, [fileName '.png']), ...
+%                 'Resolution',150);
+% 
+%             close(fig);
+%         
+%         end
 
     end
 
@@ -424,34 +515,190 @@ freqStats = groupsummary( ...
 
 disp(freqStats);
 
-% ===== K distribution =====
-
-Kstats = groupsummary(stats, 'K');
-
-disp(Kstats);
 
 % ==== Save for NN =====
-varNames = {'Subject','Ear','Frequency','Scale','K'};
+% varNames = {'Subject','Ear','Frequency','Scale','K'};
+% 
+% for c = 1:Kmax
+%     varNames{end+1} = sprintf('pi_%d', c);
+%     varNames{end+1} = sprintf('muX_%d', c);
+%     varNames{end+1} = sprintf('muY_%d', c);
+%     varNames{end+1} = sprintf('muZ_%d', c);
+%     varNames{end+1} = sprintf('kappa_%d', c);
+% end
+% 
+% nnTable = array2table(nnData, ...
+%     'VariableNames', varNames);
+% 
+% writetable(nnTable, ...
+%     fullfile(datasetDir, 'vmf_nn_dataset.csv'));
+% 
+% save(fullfile(datasetDir, 'vmf_nn_dataset.mat'), ...
+%     'nnData', 'varNames', 'Kmax');
 
-for c = 1:Kmax
-    varNames{end+1} = sprintf('pi_%d', c);
-    varNames{end+1} = sprintf('muX_%d', c);
-    varNames{end+1} = sprintf('muY_%d', c);
-    varNames{end+1} = sprintf('muZ_%d', c);
-    varNames{end+1} = sprintf('kappa_%d', c);
+% ===== Save statistics for ALL K =====
+
+allKStats = array2table(allKData, ...
+    'VariableNames', { ...
+    'Subject','Ear','Frequency','K', ...
+    'RMSE_dB','RelativeError','Correlation', ...
+    'JS','BIC','MML'});
+
+% Ear: 0 = left, 1 = right
+
+save(fullfile(datasetDir, 'vmf_all_K_statistics.mat'), ...
+    'allKStats', 'K_list', 'freqSelected', 'ids', '-v7.3');
+
+writetable(allKStats, ...
+    fullfile(datasetDir, 'vmf_all_K_statistics.csv'));
+
+
+
+
+%profile off
+%profile viewer
+
+%% ===== Best K distribution =====
+
+plotK_data = readtable(fullfile('datasets', 'vmf_statistics_s96_step50.csv'));
+
+figure;
+tiledlayout(2,1);
+
+for plotK_ear = ["L","R"]
+    nexttile;
+    plotK_rows = plotK_data(plotK_data.Ear == plotK_ear,:);
+
+    boxplot(plotK_rows.K, plotK_rows.Frequency / 1000);
+    title("Ear " + plotK_ear);
+    xlabel('Frequency [kHz]');
+    ylabel('Best K');
+    ylim([0 21]);
+    grid on;
 end
 
-nnTable = array2table(nnData, ...
-    'VariableNames', varNames);
+%% ===== Fixed median K vs adaptive K =====
 
-writetable(nnTable, ...
-    fullfile(datasetDir, 'vmf_nn_dataset.csv'));
+% Compare Adaptive K with Fixed K
+% (median of individual K values) for each frequency and ear.
+% RMSE and correlation are averaged across all 96 HUTUBS subjects.
 
-save(fullfile(datasetDir, 'vmf_nn_dataset.mat'), ...
-    'nnData', 'varNames', 'Kmax');
+figure;
+tiledlayout(2,2);
+
+for e = 0:1
+    freq = unique(bk.Frequency);
+
+    rmseA = zeros(size(freq)); rmseF = rmseA;
+    corrA = zeros(size(freq)); corrF = corrA;
+
+    for j = 1:numel(freq)
+        b = bk(bk.Ear == e & bk.Frequency == freq(j),:);
+        Kfixed = round(median(b.K));
+
+        a = ak(ak.Ear == e & ak.Frequency == freq(j) & ...
+               ak.K == Kfixed,:);
+
+        rmseA(j) = mean(b.RMSE_dB);
+        rmseF(j) = mean(a.RMSE_dB);
+        corrA(j) = mean(b.Correlation);
+        corrF(j) = mean(a.Correlation);
+    end
+
+    nexttile(2*e+1);
+    plot(freq/1000, corrA, '-o', freq/1000, corrF, '-s');
+    ylabel('Correlation');
+    title(sprintf('Ear %d — Correlation',e));
+    legend('Adaptive K','Fixed K');
+    grid on;
+
+    nexttile(2*e+2);
+    plot(freq/1000, rmseA, '-o', freq/1000, rmseF, '-s');
+    ylabel('RMSE [dB]');
+    title(sprintf('Ear %d — RMSE',e));
+    legend('Adaptive K','Fixed K');
+    grid on;
+end
 
 
+%% ===== Individual RMSE loss: Fixed K vs Adaptive K =====
 
+figure; hold on;
+
+for e = 0:1
+    freq = unique(bk.Frequency);
+    p90Loss = zeros(size(freq));
+
+    for j = 1:numel(freq)
+        b = bk(bk.Ear == e & bk.Frequency == freq(j),:);
+        Kfixed = round(median(b.K));
+
+        a = ak(ak.Ear == e & ak.Frequency == freq(j) & ...
+               ak.K == Kfixed,:);
+
+        % Match the same subjects in both methods
+        b = sortrows(b,'Subject');
+        a = sortrows(a,'Subject');
+
+        assert(isequal(a.Subject,b.Subject), ...
+            'Subjects do not match');
+
+        loss = a.RMSE_dB - b.RMSE_dB;
+        p90Loss(j) = prctile(loss,90);
+    end
+
+    plot(freq/1000, p90Loss, '-o', 'LineWidth',1.2);
+end
+
+yline(0,'k--');
+xlabel('Frequency [kHz]');
+ylabel('90th percentile of RMSE increase [dB]');
+legend('Left','Right','Location','best');
+title('Individual reconstruction loss: Fixed K vs Adaptive K');
+grid on;
+
+%% ===== Individual RMSE difference: Fixed K vs Adaptive K =====
+% Each box shows RMSE_fixed - RMSE_adaptive across 96 subjects.
+% Positive = Fixed K has higher RMSE; negative = Fixed K has lower RMSE.
+
+figure;
+tiledlayout(2,1);
+
+for e = 0:1
+    freq = unique(bk.Frequency);
+    lossAll = [];
+    freqAll = [];
+
+    for j = 1:numel(freq)
+        b = bk(bk.Ear == e & bk.Frequency == freq(j),:);
+        Kfixed = round(median(b.K));
+
+        a = ak(ak.Ear == e & ak.Frequency == freq(j) & ...
+               ak.K == Kfixed,:);
+
+        a = sortrows(a,'Subject');
+        b = sortrows(b,'Subject');
+        assert(isequal(a.Subject,b.Subject), 'Subjects do not match');
+
+        loss = a.RMSE_dB - b.RMSE_dB;
+
+        lossAll = [lossAll; loss];
+        freqAll = [freqAll; repmat(j,height(b),1)];
+    end
+
+    nexttile;
+    boxplot(lossAll, freqAll, 'Labels', compose('%.1f',freq/1000));
+    yline(0,'k--');
+    ylabel('\Delta RMSE [dB]');
+    if e == 0
+    title('Left ear');
+    else
+    title('Right ear');
+    end
+    grid on;
+end
+
+xlabel('Frequency [kHz]');
 %%
 
 function model = fitWeightedVMFMixtureOnGrid(X, w, K, params)

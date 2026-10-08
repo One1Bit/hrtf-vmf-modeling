@@ -136,10 +136,93 @@ fib_s_size = 1000;
 [dirs, az, el] = fibonacci_sphere(fib_s_size);
 Y_grid = real_sh_matrix(L, az, el);
 
-k = 100; % freq control, freq bin
+k = 2030; % freq control, freq bin
 
 H_map_L = Y_grid * CoeffLeft(:,k);
 H_map_R = Y_grid * CoeffRight(:,k);
+
+%% ===== Frequency comparison: fixed 1000 Hz reference ===== SKIP
+
+fRef = 14700;
+kBins = 1000:5:2000;
+
+[~, kRef] = min(abs(f - fRef));
+
+M_ref_L = 20*log10(abs(HL_all(:,kRef)) + 1e-8);
+M_ref_R = 20*log10(abs(HR_all(:,kRef)) + 1e-8);
+
+M_dB_L = 20*log10(abs(HL_all(:,kBins)) + 1e-8);
+M_dB_R = 20*log10(abs(HR_all(:,kBins)) + 1e-8);
+
+corr_L = zeros(size(kBins));
+corr_R = zeros(size(kBins));
+
+for i = 1:numel(kBins)
+    corr_L(i) = corr(M_ref_L, M_dB_L(:,i));
+    corr_R(i) = corr(M_ref_R, M_dB_R(:,i));
+end
+
+figure;
+plot(f(kBins), corr_L); hold on;
+plot(f(kBins), corr_R);
+
+xline(f(kRef), '--', 'Reference');
+
+xlabel('Frequency [Hz]');
+ylabel('Spatial correlation with 1000 Hz');
+title('HRTF frequency comparison');
+legend('Left','Right');
+grid on;
+
+%% ===== Frequency comparison ===== SKIP
+
+kBins = 1:2:2000;  % Change this to test different frequency ranges
+
+%H_maps_L = Y_grid * CoeffLeft(:,kBins);
+%H_maps_R = Y_grid * CoeffRight(:,kBins);
+
+H_maps_L = HL_all(:,kBins);
+H_maps_R = HR_all(:,kBins);
+
+M_dB_L = 20*log10(abs(H_maps_L) + 1e-8);
+M_dB_R = 20*log10(abs(H_maps_R) + 1e-8);
+
+corr_L = zeros(1, numel(kBins)-1);
+corr_R = zeros(1, numel(kBins)-1);
+
+for i = 1:numel(kBins)-1
+    corr_L(i) = corr(M_dB_L(:,i), M_dB_L(:,i+1));
+    corr_R(i) = corr(M_dB_R(:,i), M_dB_R(:,i+1));
+end
+
+figure;
+plot(f(kBins(2:end)), corr_L); hold on;
+plot(f(kBins(2:end)), corr_R);
+
+xlabel('Frequency [Hz]');
+ylabel('Spatial correlation');
+legend('Left','Right');
+grid on;
+
+figure;
+
+plot(f(kBins), std(M_dB_L, 0, 1)); hold on;
+plot(f(kBins), std(M_dB_R, 0, 1));
+
+xlabel('Frequency [Hz]');
+ylabel('Spatial standard deviation [dB]');
+legend('Left', 'Right');
+grid on;
+
+figure;
+
+plot(f(kBins), mean(M_dB_L, 1)); hold on;
+plot(f(kBins), mean(M_dB_R, 1));
+
+xlabel('Frequency [Hz]');
+ylabel('Mean HRTF magnitude [dB]');
+legend('Left', 'Right');
+grid on;
 %% POINT RENDERING SKIP
 figure;
 scatter3(dirs(:,1), dirs(:,2), dirs(:,3), 25, abs(H_map_L), 'filled');
@@ -193,7 +276,10 @@ params.initKappa = 12;
 params.initMinSepDeg = 18;% initial centers ≥ 18°
 params.reinitMinSepDeg = 12;
 
+tic
 result = selectVMF_K(dirs,M_L, K_list, params, rmseThresholdDB);
+fprintf('Sequential: %.2f s\n', toc);
+
 K = result.Kbest;
 model = result.modelBest;
 
