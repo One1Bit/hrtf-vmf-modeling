@@ -25,6 +25,8 @@ ids = ids(1:nSubjects);
 
 %% ===== SETTINGS =====
 
+buildSHDataset = true;
+
 % FFT
 Nfft = 4096;
 Nhalf = Nfft/2 + 1;
@@ -40,10 +42,10 @@ nFreqSelected = numel(freqBins);
 
 % K mode ++++++++++++++++++++++++++++++
 Kmode = "fixed";   % "adaptive" or "fixed"
-KGlobal = 10;
+KGlobal = 1;
 
 % Adaptive K
-K_list = 1:20;
+K_list = 7:15;
 
 % vMF fitting parameters
 params.emMaxIter = 200;
@@ -62,8 +64,81 @@ params.reinitMinSepDeg = 12;
 
 Y_grid = real_sh_matrix(L, az, el);
 
+%% ===== CREATE SH MAGNITUDE DATASET =====
 
-% ===== OUTPUT =====
+if buildSHDataset
+
+    vmfFile = fullfile('resultsbackups', 'vmf_fixed_K=1_full.mat');
+    shFile  = fullfile('resultsbackups', 'sh_magnitude_L16_full.mat');
+
+    % Load metadata to ensure alignment with the K=1 dataset
+    D = load(vmfFile, 'subjectIDs', 'freqBins', 'Nfft', 'L');
+
+    assert(isequal(ids(:), D.subjectIDs(:)), 'Subject mismatch.');
+    assert(isequal(freqBins(:), D.freqBins(:)), 'Frequency mismatch.');
+    assert(Nfft == D.Nfft && L == D.L, 'Settings mismatch.');
+
+    nSH = (L + 1)^2;
+
+    % Subjects x frequencies x ears x SH coefficients
+    shCoeffs = zeros(nSubjects, nFreqSelected, 2, nSH, 'single');
+
+    % SH projection matrix for the magnitude maps
+    shProjector = pinv(Y_grid);
+
+    for s = 1:nSubjects
+
+        sofa = SOFAload(fullfile(dataDir, files(s).name));
+        fs = double(sofa.Data.SamplingRate);
+
+        if s == 1
+            fsRef = fs;
+        else
+            assert(abs(fs - fsRef) < 1e-6, 'Sampling rate mismatch.');
+        end
+
+        azMeasured = deg2rad(sofa.SourcePosition(:,1));
+        elMeasured = deg2rad(sofa.SourcePosition(:,2));
+
+        Y = real_sh_matrix(L, azMeasured, elMeasured);
+
+        for e = 1:2
+
+            h = squeeze(sofa.Data.IR(:,e,:));
+            H = fft(h, Nfft, 2);
+
+            % Complex SH interpolation (same as vMF fitting)
+            coeff = Y \ H(:,freqBins);
+
+            % Spatial magnitude on the Fibonacci grid
+            M = abs(Y_grid * coeff);
+
+            % SH coefficients of the magnitude
+            coeffMag = shProjector * M;
+
+            shCoeffs(s,:,e,:) = reshape( ...
+                single(coeffMag.'), [1, nFreqSelected, 1, nSH]);
+
+        end
+
+        fprintf('SH subject %d/%d completed\n', s, nSubjects);
+
+    end
+
+    subjectIDs = ids(:);
+    frequencies = (freqBins - 1) * fsRef / Nfft;
+
+    save(shFile, 'shCoeffs', 'subjectIDs', 'frequencies', ...
+        'freqBins', 'Nfft', 'L', '-v7.3');
+
+    fprintf('Saved SH dataset: %s\n', shFile);
+
+    return;  % Skip the vMF fitting sections
+
+end
+
+
+%% ===== OUTPUT =====
 
 outDir = 'results';
 
@@ -202,7 +277,7 @@ end  % subject
 
 fprintf('Total time: %.1f s\n', toc);
 
-% ===== SAVE DATASET =====
+%% ===== SAVE DATASET =====
 
 subjectIDs = ids(:);
 frequencies = (freqBins - 1) * fs / Nfft;
@@ -233,13 +308,13 @@ fprintf('Saved: %s\n', datasetFile);
 
 D = load(datasetFile, 'frequencies');
 
-% Show frequency index and corresponding frequency in Hz
+%% Show frequency index and corresponding frequency in Hz
 disp(table((1:numel(D.frequencies))', D.frequencies(:), ...
     'VariableNames', {'freqIdx', 'Frequency_Hz'}));
 
 % Select what to visualize
 subjectID = 1;
-freqIdx = 200;
+freqIdx = 1000;
 ear = 'L';
 
 visualize_vMF_HRTF(dataDir, datasetFile, subjectID, freqIdx, ear);

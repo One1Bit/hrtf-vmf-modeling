@@ -4,7 +4,7 @@ clc;
 
 %% ===== LOAD DATA =====
 
-datasetFile = fullfile('results', 'vmf_fixed_K.mat');
+datasetFile = fullfile('resultsbackups', 'vmf_fixed_K=10_full.mat');
 
 D = load(datasetFile);
 

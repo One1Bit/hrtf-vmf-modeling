@@ -2,7 +2,18 @@ clear;
 close all;
 clc;
 %% SOFA
-sofa = SOFAload('pp1_HRIRs_measured.sofa');
+%sofa = SOFAload('pp1_HRIRs_measured.sofa');
+
+subjectID = 55;   % <<< SELECT HUTUBS SUBJECT HERE
+
+dataDir = '/Users/one/Study/HRTF modeling /Matlab and datasets/HUTUBS/HRIRs';
+
+sofaFile = fullfile(dataDir, ...
+    sprintf('pp%d_HRIRs_measured.sofa', subjectID));
+
+sofa = SOFAload(sofaFile);
+
+fprintf('Loaded subject %d\n', subjectID);
 
 % ============ SOFA ================
 % ListenerPosition [0,0,0]
@@ -136,7 +147,8 @@ fib_s_size = 1000;
 [dirs, az, el] = fibonacci_sphere(fib_s_size);
 Y_grid = real_sh_matrix(L, az, el);
 
-k = 2030; % freq control, freq bin
+k = 60; % freq control, freq bin
+freqHz = f(k);
 
 H_map_L = Y_grid * CoeffLeft(:,k);
 H_map_R = Y_grid * CoeffRight(:,k);
@@ -262,7 +274,7 @@ K_list = 1:20;
 rmseThresholdDB = 2.0;
 
 
-%K = 3;
+K = 10;
 
 params.emMaxIter = 200; % max iterations number
 params.emTol = 1e-7; % error, current likelihood with previous
@@ -277,7 +289,7 @@ params.initMinSepDeg = 18;% initial centers ≥ 18°
 params.reinitMinSepDeg = 12;
 
 tic
-result = selectVMF_K(dirs,M_L, K_list, params, rmseThresholdDB);
+result = selectVMF_K(dirs,M_L, K, params, rmseThresholdDB);
 fprintf('Sequential: %.2f s\n', toc);
 
 K = result.Kbest;
@@ -340,6 +352,9 @@ hold on;
 colormap turbo;
 colorbar;
 view(3);
+
+title(sprintf('Subject %d | %.1f Hz | Left ear', ...
+    subjectID, freqHz));
 
 for ki = 1:K
 
